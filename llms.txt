@@ -1,0 +1,25 @@
+# PortDeck - LLM Agent Instructions
+
+> macOS launcher & version manager for Windows game builds (Unity, Godot, RPG Maker, Steam) powered by Wine / Game Porting Toolkit / DXMT.
+
+## Key Constraints for Agents
+- macOS only (`Darwin`).
+- Do NOT invoke `git` or `swiftc` or `xcode-select --install` on user machines; `install.sh` fetches a prebuilt Universal (`arm64` + `x86_64`) `PortDeck.app` from GitHub Releases.
+- Separate app installation (`--no-engine`, ~2s) from engine download (`portdeck engine`, ~500 MB, set timeout >= 600s) so your shell tool does not hit a 120s timeout.
+
+## Install Commands
+```bash
+curl -fsSL https://raw.githubusercontent.com/worldmap-game/portdeck/main/install.sh | bash -s -- --repo worldmap-game/portdeck --no-engine --no-open
+"$HOME/PortDeck/bin/portdeck" engine
+"$HOME/PortDeck/bin/portdeck" doctor
+"$HOME/PortDeck/bin/portdeck" open
+```
+
+## Daily CLI Commands (`$HOME/PortDeck/bin/portdeck`)
+- `"$HOME/PortDeck/bin/portdeck" import <zip|folder|exe>` -> imports build, creates Wine prefix & `~/Applications/PortDeck Games/<Name>.app`
+- `"$HOME/PortDeck/bin/portdeck" list` -> tab-separated `<id>\t<name>\t<engine>\t<latest_version>`
+- `"$HOME/PortDeck/bin/portdeck" launch <id> [version]` -> launches detached; checks for immediate crash and prints log on failure
+- `"$HOME/PortDeck/bin/portdeck" stop [<id>|--all]` -> terminates running game / wineserver
+- `"$HOME/PortDeck/bin/portdeck" steam` -> installs Wine + DXMT + Steam on first run, then launches Steam
+- `"$HOME/PortDeck/bin/portdeck" log <id>` -> tails `~/PortDeck/logs/<id>.log`
+- `"$HOME/PortDeck/bin/portdeck" update` -> updates PortDeck from GitHub Releases

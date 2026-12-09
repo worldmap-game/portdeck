@@ -1,0 +1,146 @@
+#!/bin/bash
+# portdeck - Human & LLM Agent CLI for PortDeck
+# Usage:
+#   portdeck doctor                 環境・エンジン・登録ゲームの診断情報を表示
+#   portdeck engine                 デフォルト Wine/GPTK エンジンを取得・更新
+#   portdeck list                   登録済みゲーム一覧を表示
+#   portdeck import <zip|dir|exe>   ゲームを取り込み、環境とショートカットを作成
+#   portdeck launch <id> [ver]      ゲームを非同期で起動（直後に落ちた場合はログを表示）
+#   portdeck stop [<id>|--all]      実行中のゲームを終了
+#   portdeck steam                  Steam を未導入なら導入し、起動する
+#   portdeck log <id>               ゲームの最新ログを表示
+#   portdeck update                 PortDeck 本体を最新版へアップデート
+#   portdeck open                   PortDeck.app (GUI) を開く
+set -o pipefail
+export LANG="${LANG:-ja_JP.UTF-8}" LC_CTYPE="${LC_CTYPE:-UTF-8}"
+ROOT="$HOME/PortDeck"
+BIN="$ROOT/bin"
+
+cmd="${1:-help}"
+shift 2>/dev/null || true
+
+case "$cmd" in
+doctor|status)
+  ver="unknown"
+  [ -f "$ROOT/VERSION" ] && IFS= read -r ver < "$ROOT/VERSION" || true
+  repo="(unset)"
+  for rf in "$ROOT/meta/update_repo" "$ROOT/src/update_repo" "$BIN/update_repo"; do
+    if [ -s "$rf" ]; then IFS= read -r repo < "$rf" || true; [ -n "$repo" ] && break; fi
+  done
+  arch="$(uname -m)"
+  rosetta="n/a"
+  if [ "$arch" = "arm64" ]; then
+    if /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null; then rosetta="ok"; else rosetta="missing"; fi
+  fi
+  def_rt="(none)"
+  if [ -f "$ROOT/runtimes/default" ]; then
+    rt_id=$(< "$ROOT/runtimes/default")
+    rt_lbl="$rt_id"
+    [ -f "$ROOT/runtimes/$rt_id/label" ] && rt_lbl=$(< "$ROOT/runtimes/$rt_id/label")
+    [ -f "$ROOT/runtimes/$rt_id/wine_path" ] && def_rt="$rt_id ($rt_lbl)" || def_rt="$rt_id (broken)"
+  fi
+  app_ok="missing"
+  [ -d "$HOME/Applications/PortDeck.app" ] && app_ok="installed ($HOME/Applications/PortDeck.app)"
+  gcount=0
+  for m in "$ROOT/meta"/*; do [ -d "$m/versions" ] && gcount=$((gcount+1)); done
+  printf 'portdeck_version: %s\n' "$ver"
+  printf 'macos: %s (%s)\n' "$(sw_vers -productVersion)" "$arch"
+  printf 'rosetta: %s\n' "$rosetta"
+  printf 'app: %s\n' "$app_ok"
+  printf 'default_runtime: %s\n' "$def_rt"
+  printf 'update_repo: %s\n' "$repo"
+  printf 'games_installed: %d\n' "$gcount"
+  if [ "$rosetta" = "missing" ] || [ "$def_rt" = "(none)" ]; then
+    exit 1
+  fi
+  exit 0 ;;
+
+engine)
+  exec /bin/bash "$BIN/runtime.sh" update ;;
+
+list|ls)
+  for m in "$ROOT/meta"/*; do
+    [ -d "$m/versions" ] || continue
+    id=$(basename "$m")
+    name="$id"; [ -f "$m/name" ] && name=$(< "$m/name")
+    eng="other"; [ -f "$m/engine" ] && eng=$(< "$m/engine")
+    latest=$(ls -1 "$m/versions" 2>/dev/null | sort | tail -1)
+    printf '%s\t%s\t%s\t%s\n' "$id" "$name" "$eng" "$latest"
+  done ;;
+
+import|add)
+  target="$1"
+  [ -n "$target" ] || { echo "Usage: portdeck import <zip|folder|exe>" >&2; exit 1; }
+  [ -f "$ROOT/runtimes/default" ] || /bin/bash "$BIN/runtime.sh" update || exit 1
+  res=$(/bin/bash "$BIN/add-game.sh" import "$target") || { echo "$res" >&2; exit 1; }
+  id="${res%%	*}"; ver="${res#*	}"
+  /bin/bash "$BIN/add-game.sh" prefix "$id" || exit 1
+  app=$(/bin/bash "$BIN/add-game.sh" app "$id") || exit 1
+  printf 'imported_id: %s\nversion: %s\nshortcut: %s\n' "$id" "$ver" "$app" ;;
+
+launch|run|play)
+  id="$1"; ver="${2:-latest}"; shift 2 2>/dev/null || shift $# 2>/dev/null
+  [ -n "$id" ] || { echo "Usage: portdeck launch <id> [version]" >&2; exit 1; }
+  [ -d "$ROOT/meta/$id/versions" ] || { echo "ERROR: ゲーム '$id' は登録されていません (portdeck list で確認してください)" >&2; exit 1; }
+  # LLM のコマンド実行をブロックしないようバックグラウンドで切り離して起動し、直後のクラッシュだけ検知する
+  nohup /bin/bash "$BIN/launch.sh" "$id" "$ver" "$@" </dev/null >/dev/null 2>&1 &
+  lpid=$!
+  sleep 2
+  if ! kill -0 "$lpid" 2>/dev/null; then
+    eng=""; [ -f "$ROOT/meta/$id/engine" ] && eng=$(< "$ROOT/meta/$id/engine")
+    if [ "$eng" != "steam" ]; then
+      echo "ERROR: '$id' が起動直後に終了しました。ログ:" >&2
+      tail -n 40 "$ROOT/logs/$id.log" >&2 2>/dev/null
+      exit 1
+    fi
+  fi
+  echo "launched: $id ($ver) pid=$lpid" ;;
+
+stop|kill)
+  target="${1:---all}"
+  if [ "$target" = "--all" ] || [ "$target" = "all" ]; then
+    for m in "$ROOT/meta"/*; do
+      [ -d "$m/versions" ] || continue
+      gid=$(basename "$m")
+      [ -f "$ROOT/run/kiosk-$gid.pid" ] && /bin/bash "$BIN/kiosk.sh" --stop "$gid" >/dev/null 2>&1
+      /bin/bash "$BIN/launch.sh" --kill "$gid" >/dev/null 2>&1
+    done
+    echo "stopped all games"
+  else
+    [ -f "$ROOT/run/kiosk-$target.pid" ] && /bin/bash "$BIN/kiosk.sh" --stop "$target" || /bin/bash "$BIN/launch.sh" --kill "$target"
+    echo "stopped: $target"
+  fi ;;
+
+steam)
+  if [ ! -d "$ROOT/meta/Steam/versions" ]; then
+    echo "Steam を初回セットアップ中（数分かかります）…"
+    /bin/bash "$BIN/add-game.sh" steam-install || exit 1
+    /bin/bash "$BIN/add-game.sh" app Steam >/dev/null || exit 1
+  fi
+  exec "$0" launch Steam latest "$@" ;;
+
+log|logs)
+  id="${1:-setup}"
+  for cand in "$ROOT/logs/$id.log" "$ROOT/logs/$id"; do
+    if [ -f "$cand" ]; then tail -n "${2:-80}" "$cand"; exit 0; fi
+  done
+  echo "ログが見つかりません: $ROOT/logs/$id.log" >&2; exit 1 ;;
+
+update|self-update)
+  chk=$(/bin/bash "$BIN/self-update.sh" check) || { echo "$chk" >&2; exit 1; }
+  kind="${chk%%	*}"
+  case "$kind" in
+    uptodate) echo "PortDeck は最新です (${chk#*	})" ;;
+    unconfigured) echo "アップデート配信元リポジトリが未設定です" >&2; exit 1 ;;
+    available)
+      rest="${chk#*	}"; nver="${rest%%	*}"; rest="${rest#*	}"; url="${rest%%	*}"
+      echo "PortDeck v$nver に更新しています…"
+      /bin/bash "$BIN/self-update.sh" apply "$url" ;;
+  esac ;;
+
+open|gui)
+  open "$HOME/Applications/PortDeck.app" ;;
+
+*)
+  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac

@@ -1,0 +1,13 @@
+.DS_Store
+*.bak
+build/
+dist/
+PortDeck.app/
+prefixes/
+games/
+logs/
+captures/
+runtimes/
+cache/
+run/
+_old/
